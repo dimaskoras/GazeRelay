@@ -3,22 +3,24 @@ import AVFoundation
 import Network
 
 struct Pairing {
+    let id: UUID
     let mode: Int
     let address: String
     let code: String
 
     init?(_ text: String) {
         let parts = text.components(separatedBy: "|")
-        guard parts.count == 4, parts[0] == "GR2",
+        guard parts.count == 5, let uuid = UUID(uuidString: parts[4]), parts[0] == "GR2",
               let kind = Int(parts[1]), (0...2).contains(kind),
               let pin = UInt32(parts[3]), (100000...999999).contains(pin) else { return nil }
-        if kind != 2 {
+        if kind == 0 {
             guard let ip = IPv4Address(parts[2]) else { return nil }
             let bytes = Array(ip.rawValue)
             guard bytes[0] == 10 || (bytes[0] == 192 && bytes[1] == 168)
                     || (bytes[0] == 172 && (16...31).contains(bytes[1]))
                     || (bytes[0] == 169 && bytes[1] == 254) else { return nil }
         }
+        id = uuid
         mode = kind
         code = parts[3]
         address = parts[2]

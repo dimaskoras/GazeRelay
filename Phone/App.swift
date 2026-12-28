@@ -10,7 +10,7 @@ struct GazeRelayApp: App {
 
     private func begin() {
         guard let config = pairing else { return }
-        tracker.start(config.address, config.code, mode: config.mode)
+        tracker.start(config.address, config.code, mode: config.mode, id: config.id)
     }
 
     var body: some Scene {
@@ -38,7 +38,7 @@ struct GazeRelayApp: App {
                                 Button("Подключиться снова", action: begin).frame(minHeight: 44)
                             }
                         }
-                        Text(tracker.running ? "Поставьте iPhone экраном к себе под монитором. Запустите калибровку на ПК." : "Сканируйте код только со своего ПК. В локальной сети координаты взгляда передаются без шифрования. Видео остаётся на iPhone.")
+                        Text(tracker.running ? "Поставьте iPhone экраном к себе под монитором. Запустите калибровку на ПК." : "Сканируйте код только со своего ПК. Если сеть недоступна, приложение попробует Bluetooth. В локальной сети координаты взгляда передаются без шифрования. Видео остаётся на iPhone.")
                             .font(.footnote).foregroundStyle(.secondary)
                     }.multilineTextAlignment(.center).padding(24)
                 }.navigationTitle("GazeRelay")
