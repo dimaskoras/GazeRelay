@@ -3,11 +3,17 @@ on:
   push:
     paths: ['Phone/**', 'Scripts/**', 'project.yml', '.github/workflows/build.yml']
   workflow_dispatch:
+    inputs:
+      runner:
+        description: macOS runner
+        type: choice
+        default: macos-latest
+        options: [macos-latest, macos-15, macos-15-intel]
 permissions:
   contents: read
 jobs:
   ios:
-    runs-on: macos-15-intel
+    runs-on: ${{ inputs.runner || 'macos-15' }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
