@@ -122,7 +122,7 @@ final class Tracker: NSObject, ObservableObject, ARSessionDelegate, CBPeripheral
         switch peripheral.state {
         case .poweredOn:
             let service = CBMutableService(type: serviceID, primary: true)
-            let value = CBMutableCharacteristic(type: valueID, properties: [.notify], value: nil, permissions: [])
+            let value = CBMutableCharacteristic(type: valueID, properties: [.notifyEncryptionRequired], value: nil, permissions: [])
             channel = value
             service.characteristics = [value]
             peripheral.add(service)
