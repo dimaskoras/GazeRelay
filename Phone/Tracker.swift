@@ -20,7 +20,8 @@ final class Tracker: NSObject, ObservableObject, ARSessionDelegate, CBPeripheral
     private let serviceID = CBUUID(string: "ED89F222-593C-46DB-A28B-578D8AB7FA60")
     private let valueID = CBUUID(string: "ED89F223-593C-46DB-A28B-578D8AB7FA60")
 
-    func start(_ address: String, _ pin: String, bluetooth: Bool) {
+    func start(_ address: String, _ pin: String, mode: Int) {
+        let bluetooth = mode == 2
         guard ARFaceTrackingConfiguration.isSupported,
               AVCaptureDevice.default(.builtInTrueDepthCamera, for: .video, position: .front) != nil else {
             state = "Нужен iPhone с TrueDepth"
@@ -46,12 +47,17 @@ final class Tracker: NSObject, ObservableObject, ARSessionDelegate, CBPeripheral
                     self.link = "Запускаю Bluetooth…"
                     self.radio = CBPeripheralManager(delegate: self, queue: .main)
                 } else {
-                    let connection = NWConnection(host: NWEndpoint.Host(address), port: 49431, using: .udp)
+                    let params = NWParameters.udp
+                    if mode == 0 { params.requiredInterfaceType = .wifi }
+                    let connection = NWConnection(host: NWEndpoint.Host(address), port: 49431, using: params)
                     self.udp = connection
                     connection.stateUpdateHandler = { [weak self] status in
                         guard let self, self.generation == token else { return }
                         switch status {
-                        case .ready: self.link = "Отправка на " + address + " · проверьте приём на ПК"
+                        case .ready:
+                            self.link = "Жду подтверждения от ПК"
+                            self.receiveAck(connection)
+                            self.heartbeat(connection, mode)
                         case .waiting(_): self.link = "Проверьте сеть и разрешение локальной сети"
                         case .failed(_): self.stop("Сеть недоступна")
                         default: break
@@ -66,12 +72,42 @@ final class Tracker: NSObject, ObservableObject, ARSessionDelegate, CBPeripheral
         }
     }
 
+    private var lastAck: TimeInterval = 0
+    private var lastGaze: TimeInterval = 0
+    private func receiveAck(_ connection: NWConnection) {
+        connection.receiveMessage { [weak self] data, _, _, error in
+            guard let self, self.udp === connection else { return }
+            if error != nil { self.link = "Ошибка связи. Подключитесь заново"; return }
+            if let data, data.count == 8, data.prefix(4) == withUnsafeBytes(of: self.code.littleEndian, { Data($0) }) {
+                let now = ProcessInfo.processInfo.systemUptime
+                if data.suffix(4) == Data("GAZE".utf8) { self.lastGaze = now }
+                if data.suffix(4) == Data("PONG".utf8) || data.suffix(4) == Data("GAZE".utf8) { self.lastAck = now }
+                self.link = now - self.lastGaze < 2 ? "ПК получает координаты" : "ПК на связи · жду взгляд"
+            }
+            self.receiveAck(connection)
+        }
+    }
+    private func heartbeat(_ connection: NWConnection, _ mode: Int) {
+        guard udp === connection else { return }
+        let ping = withUnsafeBytes(of: code.littleEndian) { Data($0) } + Data("PING".utf8)
+        connection.send(content: ping, completion: .idempotent)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+            guard let self, self.udp === connection else { return }
+            if ProcessInfo.processInfo.systemUptime - self.lastAck > 3 {
+                self.link = mode == 0 ? "ПК не отвечает. Проверьте Wi-Fi, VPN и доступ к локальной сети." : "ПК не отвечает. Проверьте USB и режим модема."
+            }
+            self.heartbeat(connection, mode)
+        }
+    }
+
     func stop(_ reason: String = "Остановлено") {
         generation = UUID()
         running = false
         session.pause()
         udp?.cancel()
         udp = nil
+        lastAck = 0
+        lastGaze = 0
         if radio?.state == .poweredOn {
             radio?.stopAdvertising()
             radio?.removeAllServices()
@@ -141,7 +177,7 @@ final class Tracker: NSObject, ObservableObject, ARSessionDelegate, CBPeripheral
     func peripheralManager(_ peripheral: CBPeripheralManager, central: CBCentral, didSubscribeTo characteristic: CBCharacteristic) {
         guard subscriber == nil else { return }
         subscriber = central
-        link = "Bluetooth подключён · проверьте код на ПК"
+        link = "Bluetooth подключён · проверьте приём на ПК"
     }
     func peripheralManager(_ peripheral: CBPeripheralManager, central: CBCentral, didUnsubscribeFrom characteristic: CBCharacteristic) {
         if central == subscriber { subscriber = nil; link = "Жду подключения Windows" }
