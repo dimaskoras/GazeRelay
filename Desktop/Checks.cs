@@ -5,12 +5,13 @@ static class Checks
 {
     public static int Run() {
         try {
-            var data=Mapping.Goals.Select(v=>new Vector2(.25f*v.Y+.05f*v.X-.14f,-.4f*v.X+.12f)).ToList();
-            var model=new Mapping(data);
-            if(model.Error(data,new Size(3840,2160))>.01) return 1;
-            try { _=new Mapping(Enumerable.Repeat(Vector2.One,9).ToList()); return 2; }
+            var data=Plan.Basic.Goals.Select(v=>new Vector2(.25f*v.Y+.05f*v.X-.14f,-.4f*v.X+.12f)).ToList();
+            var model=Mapping.Fit(data,Plan.Basic);
+            if(model.Error(data,new Size(3840,2160),Plan.Basic)>.01) return 1;
+            try { _=Mapping.Fit(Enumerable.Repeat(Vector2.One,9).ToList(),Plan.Basic); return 2; }
             catch(ArgumentException) {}
             if(Mapping.Median([Vector2.One,Vector2.Zero,new Vector2(30)])!=Vector2.One) return 3;
+            if(!CalibrationChecks(model))return 14;
             using var receiver=new Input(123456);
             var task=receiver.Listen(IPAddress.Loopback);
             byte[] bytes=[..BitConverter.GetBytes(123456),..BitConverter.GetBytes(7u),..BitConverter.GetBytes(.13f),
@@ -43,6 +44,29 @@ static class Checks
         } catch {return 9;}
     }
 
+    static bool CalibrationChecks(Mapping original){
+        if(Plan.Basic.Goals.Length!=13 || Plan.Basic.Duration!=3500 ||
+           Plan.Full.Goals.Length!=31 || Plan.Full.Duration!=5000 || Plan.Full.Goals.Distinct().Count()!=31)return false;
+        var screen=new Size(1920,1080);
+        var distorted=Plan.Full.Goals.Select(p=>new Vector2(p.X+.19f*(p.Y-.5f)*(p.Y-.5f),p.Y)).ToList();
+        var linear=Mapping.Fit(distorted,Plan.Full);
+        var improved=Mapping.Choose(distorted,screen,Plan.Full,linear);
+        if(improved.Error>=linear.Error(distorted,screen,Plan.Full)*.25)return false;
+        var biased=Plan.Full.Goals.Select((v,i)=>new Vector2(.25f*v.Y+.05f*v.X-.14f+(i<25?.01f:0),-.4f*v.X+.12f)).ToList();
+        var retained=Mapping.Choose(biased,screen,Plan.Full,original);
+        if(!ReferenceEquals(retained.Model,original))return false;
+        var path=System.IO.Path.Combine(System.IO.Path.GetTempPath(),Guid.NewGuid()+".json");
+        try{
+            var profiles=new Profiles(path);
+            if(!profiles.Save("screen1_0",new(original,12,false)) ||
+               !profiles.Save("screen1_1",new(improved.Model,improved.Error,true)) ||
+               !profiles.Save("screen1_2",new(linear,23,false)))return false;
+            var reload=new Profiles(path);
+            return reload.Get("screen1_0")?.Error==12 && reload.Get("screen1_2")?.Error==23 &&
+                reload.Get("screen2_0")==null && reload.Get("screen1_1") is {Full:true} result &&
+                Math.Abs(result.Model.Error(distorted,screen,Plan.Full)-improved.Error)<.001;
+        }finally{System.IO.File.Delete(path);}
+    }
     static async Task<bool> MockUsb(){
         using var timer=new CancellationTokenSource(5000);
         var token=timer.Token;

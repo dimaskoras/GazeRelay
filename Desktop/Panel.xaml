@@ -1,7 +1,7 @@
 <Window x:Class="PanelWindow"
  xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
- Title="GazeRelay" Width="900" Height="616" MinWidth="780" MinHeight="535"
+ Title="GazeRelay" Width="952" Height="735" MinWidth="850" MinHeight="535"
  WindowStartupLocation="CenterScreen" Background="#19191B" Foreground="#F2F3F6"
  FontFamily="Segoe UI" FontSize="15" UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
  <Window.Resources>
@@ -42,6 +42,7 @@
     <ControlTemplate.Triggers>
      <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="pill" Property="Background" Value="#383A40"/></Trigger>
      <Trigger Property="IsSelected" Value="True"><Setter TargetName="pill" Property="Background" Value="{StaticResource Blue}"/><Setter TargetName="pill" Property="BorderBrush" Value="#BFEAFF"/><Setter Property="Foreground" Value="#081923"/><Setter Property="FontWeight" Value="SemiBold"/></Trigger>
+     <Trigger Property="IsEnabled" Value="False"><Setter Property="Foreground" Value="#9599A3"/></Trigger>
     </ControlTemplate.Triggers>
    </ControlTemplate></Setter.Value></Setter>
   </Style>
@@ -90,7 +91,7 @@
    </DockPanel>
   </Border>
   <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-   <Grid Margin="0,28,0,30" VerticalAlignment="Center" MaxWidth="1000">
+   <Grid Margin="0,20,0,24" VerticalAlignment="Center" MaxWidth="1000">
     <Grid.ColumnDefinitions><ColumnDefinition Width="10*"/><ColumnDefinition Width="1"/><ColumnDefinition Width="11*"/></Grid.ColumnDefinitions>
     <StackPanel VerticalAlignment="Center" Margin="0,0,30,0">
      <TextBlock x:Name="title" Text="Подключите iPhone" FontWeight="SemiBold" TextAlignment="Center" FontSize="25" TextWrapping="Wrap"/>
@@ -100,6 +101,7 @@
       </Border>
      </Border>
      <TextBlock x:Name="hint" MaxWidth="340" FontSize="15" LineHeight="22" TextWrapping="Wrap" Foreground="{StaticResource Soft}" TextAlignment="Center"/>
+     <CheckBox x:Name="flow" IsChecked="True" Foreground="#E8EBF2" VerticalContentAlignment="Center" HorizontalAlignment="Center" Margin="0,26,0,0" Content="Шлейф при движении"/>
     </StackPanel>
     <Border Grid.Column="1" Background="#37383D"/>
     <StackPanel Grid.Column="2" Margin="32,0,1,0" VerticalAlignment="Center">
@@ -110,7 +112,7 @@
        <ListBoxItem Content="Wi-Fi"/><ListBoxItem Content="USB"/><ListBoxItem Content="Bluetooth"/>
       </ListBox>
      </Border>
-     <DockPanel Margin="0,12,0,24">
+     <DockPanel Margin="0,10,0,15">
       <Button x:Name="retry" DockPanel.Dock="Right" Width="46" Margin="10,0,0,0" ToolTip="Обновить подключение и QR-код" AutomationProperties.Name="Обновить подключение">
        <Path Stroke="#DFE9F0" StrokeThickness="1.7" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Data="M17 8 A8 8 0 1 0 17 13 M17 2 L17 8 L11 8"/>
       </Button>
@@ -121,9 +123,20 @@
      </DockPanel>
      <TextBlock Text="Монитор" FontWeight="SemiBold" FontSize="17" Margin="0,0,0,10"/>
      <ComboBox x:Name="display" AutomationProperties.Name="Монитор"/>
-     <TextBlock x:Name="accuracy" Margin="0,14,0,18" FontSize="15" TextWrapping="Wrap" LineHeight="22" MinHeight="48" Foreground="{StaticResource Soft}"/>
+     <TextBlock Text="Профиль калибровки" FontWeight="SemiBold" FontSize="17" Margin="0,16,0,9"/>
+     <Border CornerRadius="14" Background="#232428" BorderBrush="#404146" BorderThickness="1" Padding="4">
+      <ListBox x:Name="profile" SelectedIndex="0" Background="Transparent" BorderThickness="0" AutomationProperties.Name="Профиль калибровки" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+       <ListBox.ItemsPanel><ItemsPanelTemplate><UniformGrid Rows="1"/></ItemsPanelTemplate></ListBox.ItemsPanel>
+       <ListBoxItem Content="Основной"/><ListBoxItem x:Name="glasses" Content="В очках"/><ListBoxItem x:Name="bare" Content="Без очков"/>
+      </ListBox>
+     </Border>
+     <TextBlock x:Name="accuracy" Margin="0,11,0,12" FontSize="15" TextWrapping="Wrap" LineHeight="22" MinHeight="48" Foreground="{StaticResource Soft}"/>
      <Button x:Name="calibrate" MinHeight="48" Content="Начать калибровку" Background="{StaticResource Blue}" Foreground="#081923" BorderBrush="#9CDEFF"/>
-     <Button x:Name="toggle" Margin="0,10,0,0" Content="Показать точку"/>
+     <Grid Margin="0,10,0,0">
+      <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="10"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+      <Button x:Name="refine" Content="Докалибровка" ToolTip="25 точек и 6 проверочных по 5 секунд. Всего 2 мин 35 с."/>
+      <Button Grid.Column="2" x:Name="toggle" Content="Показать точку"/>
+     </Grid>
     </StackPanel>
    </Grid>
   </ScrollViewer>

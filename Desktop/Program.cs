@@ -12,31 +12,10 @@ static class Program
     {
         ApplicationConfiguration.Initialize();
         if(args.Contains("--test")) return Checks.Run();
-        new System.Windows.Application().Run(new PanelWindow(args.Contains("--wifi-only")));
+        var app=new System.Windows.Application();
+        System.Windows.Forms.Integration.WindowsFormsHost.EnableWindowsFormsInterop();
+        app.Run(new PanelWindow(args.Contains("--wifi-only")));
         return 0;
-    }
-}
-
-sealed class Pointer : Form
-{
-    public Pointer() {
-        FormBorderStyle=FormBorderStyle.None;
-        ShowInTaskbar=false; TopMost=true;
-        StartPosition=FormStartPosition.Manual;
-        BackColor=TransparencyKey=Color.Magenta;
-        Size=new Size(40,40);
-    }
-    protected override bool ShowWithoutActivation=>true;
-    protected override CreateParams CreateParams {
-        get {var p=base.CreateParams; p.ExStyle|=0x08080020; return p;}
-    }
-    protected override void OnPaint(PaintEventArgs e) {
-        var g=e.Graphics;
-        using var outline=new Pen(Color.FromArgb(18,37,57),7);
-        using var ring=new Pen(Color.Aquamarine,4);
-        g.DrawEllipse(outline,6,6,27,27);
-        g.DrawEllipse(ring,6,6,27,27);
-        g.FillEllipse(Brushes.Aquamarine,18,18,4,4);
     }
 }
 
@@ -44,7 +23,10 @@ sealed class Targets : Form
 {
     public int Index;
     public bool Lost;
-    public Targets(Rectangle bounds) {
+    public readonly Plan Schedule;
+    public float Progress;
+    public Targets(Rectangle bounds,Plan plan) {
+        Schedule=plan;
         FormBorderStyle=FormBorderStyle.None;
         StartPosition=FormStartPosition.Manual;
         Bounds=bounds; TopMost=true; DoubleBuffered=true;
@@ -54,21 +36,28 @@ sealed class Targets : Form
     protected override void OnPaint(PaintEventArgs e) {
         var g=e.Graphics;
         g.SmoothingMode=SmoothingMode.AntiAlias;
-        var q=Mapping.Goals[Index];
+        var q=Schedule.Goals[Index];
         float x=q.X*ClientSize.Width,y=q.Y*ClientSize.Height;
-        using var pen=new Pen(Color.Aquamarine,3);
-        g.DrawEllipse(pen,x-19,y-19,38,38);
-        g.FillEllipse(Brushes.White,x-5,y-5,10,10);
-        var message=Lost?"Нет сигнала. Посмотрите на точку":Index<9?$"Смотрите на точку    {Index+1} / 9":$"Проверка    {Index-8} / 4";
+        float d=DeviceDpi/96f,r=21*d;
+        using var track=new Pen(Color.FromArgb(71,93,111),3*d);
+        using var pen=new Pen(Color.Aquamarine,3*d);
+        pen.StartCap=pen.EndCap=LineCap.Round;
+        g.DrawEllipse(track,x-r,y-r,2*r,2*r);
+        if(!Lost && Progress>0)g.DrawArc(pen,x-r,y-r,2*r,2*r,-90,360*Progress);
+        g.FillEllipse(Brushes.White,x-4*d,y-4*d,8*d,8*d);
+        var phase=Index<Schedule.Train?"Смотрите на точку":"Проверка";
+        var message=Lost?"Нет сигнала. Посмотрите на точку":$"{phase}    {Index+1} / {Schedule.Goals.Length}";
         using var font=new Font("Segoe UI",12);
-        TextRenderer.DrawText(g,message+"      Esc · отмена",font,new Rectangle(0,ClientSize.Height-44,ClientSize.Width,38),Color.White,TextFormatFlags.HorizontalCenter);
+        TextRenderer.DrawText(g,message+"      Esc · отмена",font,new Rectangle(0,y>ClientSize.Height*.65f?6:ClientSize.Height-(int)(44*d),ClientSize.Width,(int)(38*d)),Color.White,TextFormatFlags.HorizontalCenter);
     }
 }
 
 partial class PanelWindow : System.Windows.Window
 {
     readonly bool wifiOnly;
-    readonly Pointer pointer=new();
+    readonly Droplet pointer=new();
+    readonly Profiles profiles=new(System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"GazeRelay","profiles.json"));
+    readonly List<Vector2> history=[];
     readonly System.Windows.Forms.Timer timer=new(){Interval=16};
     int pin;
     readonly List<IPAddress> ips=[];
@@ -80,7 +69,7 @@ partial class PanelWindow : System.Windows.Window
     bool enabled;
     long started;
     Sample? previous;
-    Vector2? filtered;
+
     Rectangle BoundsForGaze=>screens[display.SelectedIndex].Bounds;
     [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
     static extern int DwmSetWindowAttribute(IntPtr hwnd,int attr,ref int value,int length);
@@ -99,7 +88,10 @@ partial class PanelWindow : System.Windows.Window
         retry.Click+=(_,_)=>RefreshAddresses();
         display.SelectionChanged+=(_,_)=>ResetMap();
         toggle.Click+=(_,_)=>ShowDot(!enabled);
-        calibrate.Click+=(_,_)=>StartCalibration();
+        calibrate.Click+=(_,_)=>StartCalibration(Plan.Basic);
+        refine.Click+=(_,_)=>StartCalibration(Plan.Full);
+        profile.SelectionChanged+=(_,_)=>ResetMap();
+        flow.Click+=(_,_)=>pointer.Flow=flow.IsChecked==true;
         timer.Tick+=(_,_)=>TickFrame();
         transport.SelectedIndex=0;
 
@@ -146,20 +138,72 @@ partial class PanelWindow : System.Windows.Window
     }
     void ShowDot(bool value) {
         enabled=value; toggle.Content=value?"Скрыть точку":"Показать точку";
-        if(!value) pointer.Hide();
+        if(!value) {pointer.Pause();history.Clear();}
+    }
+    string Key(int index) {
+        var screen=screens[display.SelectedIndex];
+        return $"{screen.DeviceName}_{screen.Bounds.Width}x{screen.Bounds.Height}_{index}";
     }
     void ResetMap() {
-        map=null; ShowDot(false); filtered=null;
-        accuracy.Text="После подключения закрепите iPhone под экраном. Калибровка займёт около 20 секунд.";
-        calibrate.IsEnabled=toggle.IsEnabled=false;
+        var basic=profiles.Get(Key(0));
+        glasses.IsEnabled=bare.IsEnabled=basic!=null;
+        if(basic==null && profile.SelectedIndex!=0){profile.SelectedIndex=0;return;}
+        var saved=profiles.Get(Key(profile.SelectedIndex));
+        map=saved?.Model;
+        ShowDot(false);history.Clear();
+        accuracy.Text=saved==null
+            ?basic==null?"Сначала пройдите основную калибровку. 13 точек по 3,5 с. Затем откроются профили для очков."
+                :"Для этого профиля пройдите 13 точек по 3,5 с. Настройки остальных профилей сохранятся."
+            :$"Ошибка при проверке — {saved.Error:F0} пикс. Докалибровка займёт 2 мин 35 с.";
+        calibrate.Content=saved==null?"Начать калибровку  ·  46 с":"Повторить калибровку  ·  46 с";
+        calibrate.IsEnabled=toggle.IsEnabled=refine.IsEnabled=false;
     }
-    void StartCalibration() {
-        ShowDot(false); filtered=null; points.Clear(); samples.Clear();
-        targets=new Targets(BoundsForGaze);
-        targets.FormClosed+=(_,_)=>targets=null;
+    void StartCalibration(Plan plan) {
+        if(targets!=null || (plan==Plan.Full && map==null))return;
+        bool resume=enabled;
+        ShowDot(false);history.Clear();points.Clear();samples.Clear();
+        var overlay=new Targets(BoundsForGaze,plan);
+        targets=overlay;
+        IsEnabled=false;
+        overlay.FormClosed+=(_,_)=>{
+            targets=null;
+            IsEnabled=true;
+            ShowDot(resume && map!=null);
+        };
+        overlay.Show();
+        overlay.Bounds=BoundsForGaze;
+        overlay.Activate();
         started=Environment.TickCount64;
-        targets.Show();
-        targets.Bounds=BoundsForGaze;
+    }
+    void Collect(long now,Vector2 raw,Size size) {
+        var overlay=targets!;
+        var plan=overlay.Schedule;
+        overlay.Lost=false;
+        long elapsed=now-started;
+        overlay.Progress=Math.Min(1f,elapsed/(float)plan.Duration);
+        overlay.Invalidate();
+        if(elapsed<800)return;
+        samples.Add(raw);
+        if(elapsed<plan.Duration || samples.Count<18)return;
+        points.Add(Mapping.Median(samples));samples.Clear();started=now;
+        if(points.Count<plan.Goals.Length) {
+            overlay.Index=points.Count;overlay.Progress=0;overlay.Invalidate();return;
+        }
+        overlay.Close();
+        try {
+            var (best,error)=Mapping.Choose(points,size,plan,map);
+            bool kept=ReferenceEquals(best,map);
+            bool full=plan==Plan.Full;
+            string key=Key(profile.SelectedIndex);
+            var saved=new Profile(best,error,kept?profiles.Get(key)?.Full==true:full);
+            bool written=profiles.Save(key,saved);
+            ResetMap();
+            accuracy.Text=(kept?"Прежняя настройка точнее или равноценна. ":full?"Докалибровка завершена. ":"Калибровка завершена. ")+
+                $"Ошибка на {plan.Goals.Length-plan.Train} целях — {error:F0} пикс."+(written?"":" Только до закрытия.");
+            ShowDot(true);
+        } catch(ArgumentException e) {
+            accuracy.Text=e.Message+(map!=null?" Прежняя настройка сохранена.":"");
+        }
     }
     void TickFrame() {
         bool offer=transport.SelectedIndex==2 && input?.RadioOff==true;
@@ -178,10 +222,11 @@ partial class PanelWindow : System.Windows.Window
         status.Foreground=live?System.Windows.Media.Brushes.Aquamarine:System.Windows.Media.Brushes.LightSkyBlue;
         calibrate.IsEnabled=live && targets==null;
         toggle.IsEnabled=map!=null && targets==null;
+        refine.IsEnabled=toggle.IsEnabled && live;
         if(!live) {
-            pointer.Hide(); filtered=null;
+            pointer.Pause(); history.Clear();
             if(targets!=null) {
-                started=now;samples.Clear();
+                started=now;samples.Clear();targets.Progress=0;
                 if(!targets.Lost) {targets.Lost=true;targets.Invalidate();}
             }
             return;
@@ -190,37 +235,16 @@ partial class PanelWindow : System.Windows.Window
         previous=s;
         var raw=new Vector2(s!.X,s.Y);
         var bounds=BoundsForGaze;
-        if(targets!=null) {
-            if(targets.Lost) {targets.Lost=false;targets.Invalidate();}
-            if(now-started<650) return;
-            samples.Add(raw);
-            if(now-started<1500 || samples.Count<12) return;
-            points.Add(Mapping.Median(samples));samples.Clear();started=now;
-            if(points.Count<Mapping.Goals.Length) {
-                targets.Index=points.Count;targets.Invalidate();return;
-            }
-            targets.Close();
-            try {
-                var fit=new Mapping(points);
-                double error=fit.Error(points,bounds.Size);
-                if(error>Math.Min(bounds.Width,bounds.Height)*.25)
-                    throw new ArgumentException($"Ошибка {error:F0} пикс. Проверьте положение iPhone и повторите.");
-                map=fit;
-                accuracy.Text=$"Средняя ошибка на 4 целях — {error:F0} пикс. После перемещения камеры повторите калибровку.";
-                ShowDot(true);
-            } catch(ArgumentException e) { ResetMap();accuracy.Text=e.Message; }
-            return;
-        }
-        if(map==null || !enabled) return;
-        var q=map.Project(raw);
-        if(q.X<-.15 || q.X>1.15 || q.Y<-.15 || q.Y>1.15) {pointer.Hide();filtered=null;return;}
-        filtered=filtered is Vector2 old?Vector2.Lerp(old,q,Vector2.Distance(old,q)>.09?.52f:.17f):q;
-        var v=Vector2.Clamp(filtered.Value,Vector2.Zero,Vector2.One);
-        pointer.Location=new Point(bounds.Left+(int)(v.X*(bounds.Width-1))-pointer.Width/2,
-            bounds.Top+(int)(v.Y*(bounds.Height-1))-pointer.Height/2);
-        if(!pointer.Visible) pointer.Show();
+        if(targets!=null){Collect(now,raw,bounds.Size);return;}
+        if(map==null || !enabled)return;
+        history.Add(raw);
+        if(history.Count>3)history.RemoveAt(0);
+        var q=map.Project(history.Count<3?raw:Mapping.Median(history));
+        if(!(q.X>=-.15f && q.X<=1.15f && q.Y>=-.15f && q.Y<=1.15f)){pointer.Pause();history.Clear();return;}
+        var v=Vector2.Clamp(q,Vector2.Zero,Vector2.One);
+        pointer.Aim(new Vector2(bounds.Left,bounds.Top)+v*new Vector2(bounds.Width-1,bounds.Height-1));
     }
     protected override void OnClosed(EventArgs e) {
-        timer.Stop(); input?.Dispose(); targets?.Close(); pointer.Dispose(); base.OnClosed(e);
+        timer.Stop(); input?.Dispose(); targets?.Close(); pointer.Pause(); pointer.Close(); base.OnClosed(e);
     }
 }
