@@ -1,0 +1,29 @@
+name: iPhone
+on:
+  push:
+    paths: ['Phone/**', 'project.yml', '.github/workflows/build.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ios:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          command -v xcodegen || brew install xcodegen
+          xcodegen generate
+          xcodebuild -quiet -project GazeRelay.xcodeproj -scheme GazeRelay -configuration Release -destination 'generic/platform=iOS' -derivedDataPath DerivedData CODE_SIGNING_ALLOWED=NO build
+          mkdir Payload
+          cp -R DerivedData/Build/Products/Release-iphoneos/GazeRelay.app Payload/
+          app=Payload/GazeRelay.app
+          test -s "$app/GazeRelay"
+          for key in NSCameraUsageDescription NSLocalNetworkUsageDescription NSBluetoothAlwaysUsageDescription; do
+            plutil -extract "$key" raw "$app/Info.plist"
+          done
+          ditto -c -k --keepParent Payload GazeRelay.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GazeRelay-iPhone
+          path: GazeRelay.ipa

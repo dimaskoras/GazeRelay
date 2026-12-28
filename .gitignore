@@ -1,0 +1,8 @@
+bin/
+obj/
+dist/
+*.ipa
+*.patch
+*.xcodeproj/
+.unslop-anything/
+.local/
