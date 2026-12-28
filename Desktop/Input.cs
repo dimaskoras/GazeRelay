@@ -4,6 +4,7 @@ using Windows.Devices.Bluetooth;
 using Windows.Devices.Bluetooth.Advertisement;
 using Windows.Devices.Bluetooth.GenericAttributeProfile;
 using Windows.Storage.Streams;
+using Windows.Devices.Radios;
 
 record Sample(uint Seq, float X, float Y, float Distance, long Time);
 sealed class Input(int pin) : IDisposable
@@ -12,7 +13,22 @@ sealed class Input(int pin) : IDisposable
     readonly object gate = new();
     public volatile Sample? Latest;
     public volatile string Status = "Ожидание iPhone";
-    string? source;
+    volatile string? source;
+    public string Transport=>source is "BLE"?"Bluetooth":source is "USB"?"USB":"Wi-Fi";
+    public readonly Guid Service=Guid.NewGuid();
+    public async Task Cable(){
+        while(!stop.IsCancellationRequested){
+            try{
+                using var wait=CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
+                wait.CancelAfter(3000);
+                var devices=await Usb.Devices(wait.Token);
+                Status=devices.Length==0?"Подключите iPhone по USB":"Кабель подключён · жду GazeRelay";
+                foreach(int id in devices)await Usb.Stream(id,Service,this,stop.Token);
+            }catch(SocketException){Status="Проверьте службу Apple Mobile Device";}
+             catch(Exception){Status="Жду подключения USB";}
+            try{await Task.Delay(1300,stop.Token);}catch(OperationCanceledException){return;}
+        }
+    }
     public void Receive(byte[] data, string id)
     {
         if (data.Length != 20 || stop.IsCancellationRequested) return;
@@ -34,24 +50,62 @@ sealed class Input(int pin) : IDisposable
             Status = "Нет данных. Проверьте камеру и связь";
         }
     }
+    public long LastPing;
     public async Task Listen(IPAddress ip)
     {
         try {
             using var udp = new UdpClient(new IPEndPoint(ip,49431));
             using var cancel = stop.Token.Register(udp.Dispose);
             while (!stop.IsCancellationRequested) {
-                var msg = await udp.ReceiveAsync(stop.Token);
-                Receive(msg.Buffer,msg.RemoteEndPoint.ToString());
+                UdpReceiveResult msg;
+                try{ msg=await udp.ReceiveAsync(stop.Token); }
+                catch(SocketException e) when(e.SocketErrorCode==SocketError.ConnectionReset){continue;}
+                var bytes=msg.Buffer;
+                if(bytes.Length<8 || BitConverter.ToInt32(bytes)!=pin)continue;
+                if(bytes.Length==8 && bytes.AsSpan(4).SequenceEqual("PING"u8)){
+                    Interlocked.Exchange(ref LastPing,Environment.TickCount64);
+                    byte[] pong=[..bytes[..4],.."PONG"u8.ToArray()];
+                    await udp.SendAsync(pong,msg.RemoteEndPoint,stop.Token);
+                    continue;
+                }
+                var last=Latest;
+                Receive(bytes,msg.RemoteEndPoint.ToString());
+                if(last!=Latest && (last==null || Latest!.Seq%10==0)){
+                    byte[] ack=[..bytes[..4],.."GAZE"u8.ToArray()];
+                    await udp.SendAsync(ack,msg.RemoteEndPoint,stop.Token);
+                }
             }
         } catch(Exception) when(stop.IsCancellationRequested) {} catch(Exception e) { Status = e.Message; }
     }
-    static readonly Guid Service = new("ED89F222-593C-46DB-A28B-578D8AB7FA60");
+
     static readonly Guid Value = new("ED89F223-593C-46DB-A28B-578D8AB7FA60");
-    public async Task Bluetooth()
-    {
+    public volatile bool RadioOff;
+    public async Task EnableRadio(){
         try {
-            while (!stop.IsCancellationRequested) {
-                Status = "Поиск iPhone по Bluetooth…";
+            var access=await Radio.RequestAccessAsync();
+            var adapter=await BluetoothAdapter.GetDefaultAsync();
+            var radio=adapter==null?null:await adapter.GetRadioAsync();
+            if(access!=RadioAccessStatus.Allowed || radio==null || await radio.SetStateAsync(RadioState.On)!=RadioAccessStatus.Allowed)
+                Status="Включите Bluetooth в настройках Windows";
+        } catch { Status="Включите Bluetooth в настройках Windows"; }
+    }
+    public async Task Bluetooth(bool standby=false)
+    {
+        while(!stop.IsCancellationRequested) {
+          try {
+                var adapter=await BluetoothAdapter.GetDefaultAsync();
+                if(adapter==null || !adapter.IsCentralRoleSupported) {
+                    if(!standby)Status="Нет адаптера с поддержкой Bluetooth LE";
+                    return;
+                }
+                var radio=await adapter.GetRadioAsync();
+                RadioOff=radio?.State==RadioState.Off;
+                if(RadioOff) {
+                    if(!standby)Status="Bluetooth выключен на ПК";
+                    await Task.Delay(1200,stop.Token);
+                    continue;
+                }
+                if(!standby)Status = "Поиск iPhone по Bluetooth…";
                 var found = new TaskCompletionSource<ulong>(TaskCreationOptions.RunContinuationsAsynchronously);
                 var watcher = new BluetoothLEAdvertisementWatcher { ScanningMode = BluetoothLEScanningMode.Active };
                 watcher.Received += (_,e) => {
@@ -71,12 +125,21 @@ sealed class Input(int pin) : IDisposable
                 var chars = await service.GetCharacteristicsForUuidAsync(Value,BluetoothCacheMode.Uncached);
                 var channel = chars.Characteristics?.FirstOrDefault();
                 if (channel == null) continue;
-                void Read(GattCharacteristic sender,GattValueChangedEventArgs args) {
+                int writing=0;
+                async void Read(GattCharacteristic sender,GattValueChangedEventArgs args) {
                     using var reader = DataReader.FromBuffer(args.CharacteristicValue);
                     if (reader.UnconsumedBufferLength != 20) return;
                     var bytes = new byte[20];
                     reader.ReadBytes(bytes);
+                    var before=Latest;
                     Receive(bytes,"BLE");
+                    if(Latest!=before && (before==null || BitConverter.ToUInt32(bytes,4)%20==0) && Interlocked.Exchange(ref writing,1)==0){
+                        try {
+                            using var writer=new DataWriter();
+                            writer.WriteBytes("GAZE"u8.ToArray());
+                            await sender.WriteValueAsync(writer.DetachBuffer(),GattWriteOption.WriteWithResponse);
+                        }catch(Exception){}finally{Interlocked.Exchange(ref writing,0);}
+                    }
                 }
                 channel.ValueChanged += Read;
                 try {
@@ -87,8 +150,12 @@ sealed class Input(int pin) : IDisposable
                     while (device.ConnectionStatus == BluetoothConnectionStatus.Connected)
                         await Task.Delay(500,stop.Token);
                 } finally { channel.ValueChanged -= Read; }
+          } catch(OperationCanceledException) {return;}
+            catch(Exception e) {
+                if(!standby || Status.Contains("Подключение"))Status=string.IsNullOrWhiteSpace(e.Message)?"Проверьте Bluetooth на ПК":e.Message;
             }
-        } catch(OperationCanceledException) {} catch(Exception e) { Status = e.Message; }
+            try{await Task.Delay(1800,stop.Token);}catch(OperationCanceledException){return;}
+        }
     }
     public void Dispose() => stop.Cancel();
 }
